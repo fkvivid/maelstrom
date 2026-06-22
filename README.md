@@ -161,7 +161,7 @@ cd web && pnpm install && pnpm dev      # http://localhost:5173
 
 ```bash
 ffmpeg -re -i sample.mp4 -c:v libx264 -preset veryfast \
-  -c:a aac -f flv rtmp://localhost:1935/live/stream
+  -c:a aac -ac 2 -ar 48000 -f flv rtmp://localhost:1935/live/stream
 ```
 
 Open the player at `http://localhost:5173` to watch.
