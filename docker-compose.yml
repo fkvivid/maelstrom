@@ -1,0 +1,71 @@
+services:
+  ingest:
+    build:
+      context: ./server/ingest
+    ports:
+      - "1935:1935"
+      - "9090:9090"
+    environment:
+      RTMP_ADDR: ":1935"
+      RTMP_HOST: ingest:1935
+      HEALTH_ADDR: ":9090"
+      STREAM_KEY: stream
+      TRANSCODE_URL: http://transcode:8081
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  transcode:
+    build:
+      context: ./server/transcode
+    depends_on:
+      ingest:
+        condition: service_healthy
+    environment:
+      TRANSCODE_ADDR: ":8081"
+      HLS_OUTPUT_DIR: /data/hls
+    volumes:
+      - hls-data:/data/hls
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  packager:
+    build:
+      context: ./server/packager
+    depends_on:
+      transcode:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      PACKAGER_ADDR: ":8080"
+      HLS_OUTPUT_DIR: /data/hls
+    volumes:
+      - hls-data:/data/hls
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  web:
+    build:
+      context: ./web
+      args:
+        VITE_PLAYLIST_URL: http://localhost:8080/live/master.m3u8
+    depends_on:
+      packager:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  hls-data:

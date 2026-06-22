@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maelstrom-config
+  namespace: maelstrom
+data:
+  STREAM_KEY: stream
+  RTMP_ADDR: ":1935"
+  RTMP_HOST: ingest:1935
+  HEALTH_ADDR: ":9090"
+  TRANSCODE_URL: http://transcode:8081
+  TRANSCODE_ADDR: ":8081"
+  HLS_OUTPUT_DIR: /data/hls
+  PACKAGER_ADDR: ":8080"

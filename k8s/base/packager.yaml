@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: packager
+  namespace: maelstrom
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: packager
+  template:
+    metadata:
+      labels:
+        app: packager
+    spec:
+      containers:
+        - name: packager
+          image: maelstrom-packager:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: maelstrom-config
+          volumeMounts:
+            - name: hls
+              mountPath: /data/hls
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+      volumes:
+        - name: hls
+          persistentVolumeClaim:
+            claimName: hls-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: packager
+  namespace: maelstrom
+spec:
+  selector:
+    app: packager
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+  type: ClusterIP

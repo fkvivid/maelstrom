@@ -1,0 +1,101 @@
+name: Azure Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to deploy
+        required: false
+        default: latest
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'web/**'
+      - 'k8s/**'
+      - '.github/workflows/azure-deploy.yml'
+
+env:
+  ACR_NAME: ${{ vars.ACR_NAME }}
+  AKS_NAME: ${{ vars.AKS_NAME }}
+  AKS_RG: ${{ vars.AKS_RG }}
+  INGRESS_HOST: ${{ vars.INGRESS_HOST }}
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      login_server: ${{ steps.meta.outputs.login_server }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: ACR login
+        run: az acr login --name "${{ env.ACR_NAME }}"
+
+      - name: Set image tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.image_tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_SHA::8}"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "login_server=$(az acr show -n ${{ env.ACR_NAME }} --query loginServer -o tsv)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push images
+        run: |
+          LOGIN="${{ steps.meta.outputs.login_server }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          docker build -t "$LOGIN/maelstrom-ingest:$TAG" server/ingest
+          docker build -t "$LOGIN/maelstrom-transcode:$TAG" server/transcode
+          docker build -t "$LOGIN/maelstrom-packager:$TAG" server/packager
+          docker build -t "$LOGIN/maelstrom-web:$TAG" \
+            --build-arg VITE_PLAYLIST_URL="https://${{ env.INGRESS_HOST }}/live/master.m3u8" \
+            web/
+          docker push "$LOGIN/maelstrom-ingest:$TAG"
+          docker push "$LOGIN/maelstrom-transcode:$TAG"
+          docker push "$LOGIN/maelstrom-packager:$TAG"
+          docker push "$LOGIN/maelstrom-web:$TAG"
+
+  deploy:
+    needs: build-push
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Deploy to AKS
+        env:
+          STORAGE_ACCOUNT: ${{ secrets.STORAGE_ACCOUNT }}
+          STORAGE_KEY: ${{ secrets.STORAGE_KEY }}
+        run: |
+          export ACR_LOGIN_SERVER="${{ needs.build-push.outputs.login_server }}"
+          export AKS_NAME="${{ env.AKS_NAME }}"
+          export AKS_RG="${{ env.AKS_RG }}"
+          export INGRESS_HOST="${{ env.INGRESS_HOST }}"
+          export IMAGE_TAG="${{ needs.build-push.outputs.tag }}"
+          chmod +x scripts/deploy-azure.sh
+          ./scripts/deploy-azure.sh

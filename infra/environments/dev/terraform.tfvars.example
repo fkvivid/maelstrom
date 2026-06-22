@@ -1,0 +1,10 @@
+project     = "maelstrom"
+environment = "dev"
+location    = "eastus"
+
+aks_node_count = 2
+aks_vm_size    = "Standard_D4s_v7"
+
+# Set true after AKS ingress has a public hostname.
+enable_frontdoor      = false
+frontdoor_origin_host = "app.example.com"

@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: hls-data-pv
+spec:
+  capacity:
+    storage: 50Gi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: azurefile-csi
+  csi:
+    driver: file.csi.azure.com
+    readOnly: false
+    volumeHandle: REPLACE_RG#REPLACE_SA#hls
+    volumeAttributes:
+      shareName: hls
+    nodeStageSecretRef:
+      name: azure-file-secret
+      namespace: maelstrom

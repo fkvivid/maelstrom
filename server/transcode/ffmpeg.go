@@ -12,8 +12,9 @@ const (
 	hlsSegmentSeconds = "1"
 	hlsInitSeconds    = "0.5"
 	// Small sliding window — live only, no DVR.
-	hlsPlaylistSize = "4"
-	gopFrames       = "30"
+	hlsPlaylistSize = "3"
+	// 15 frames @ 30 fps ≈ 0.5 s GOP for faster keyframes.
+	gopFrames = "15"
 )
 
 var renditionStreamDirs = []string{

@@ -1,0 +1,25 @@
+# Git
+.git
+.gitignore
+
+# Frontend
+web/node_modules
+web/dist
+
+# HLS runtime output
+server/data/hls/*
+!server/data/hls/.gitkeep
+
+# IDE / OS
+.idea
+.vscode
+.DS_Store
+
+# Future infra
+infra
+k8s
+pipelines
+
+# Env secrets
+.env
+.env.*

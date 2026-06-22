@@ -4,6 +4,30 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 const PLAYLIST_URL =
   import.meta.env.VITE_PLAYLIST_URL ?? 'http://localhost:8080/live/master.m3u8'
 
+/** How far behind the live edge we target (seconds). */
+const LIVE_EDGE_OFFSET_SEC = 0.5
+/** If drift exceeds this, jump back to the live edge. */
+const MAX_DRIFT_SEC = 2
+
+const OFFLINE_RETRY_MS = 3000
+
+const HLS_CONFIG: Partial<Hls['config']> = {
+  lowLatencyMode: true,
+  liveSyncDurationCount: 1,
+  liveMaxLatencyDurationCount: 2,
+  liveBackBufferLength: 0,
+  backBufferLength: 0,
+  maxBufferLength: 6,
+  maxMaxBufferLength: 8,
+  maxLiveSyncPlaybackRate: 1.5,
+  capLevelToPlayerSize: false,
+  startLevel: -1,
+  startPosition: -1,
+  manifestLoadingTimeOut: 8000,
+  manifestLoadingMaxRetry: 6,
+  levelLoadingMaxRetry: 6,
+}
+
 type PlayerStatus = 'loading' | 'live' | 'offline' | 'error'
 
 export type QualityOption = {
@@ -67,15 +91,53 @@ export default function HLSPlayer() {
   const hlsRef = useRef<Hls | null>(null)
   const qualitiesRef = useRef<QualityOption[]>([])
   const useHlsJsRef = useRef(false)
+  const statusRef = useRef<PlayerStatus>('loading')
 
   const [status, setStatus] = useState<PlayerStatus>('loading')
-  const [isPlaying, setIsPlaying] = useState(false)
+  statusRef.current = status
   const [isMuted, setIsMuted] = useState(true)
   const [volume, setVolume] = useState(0.8)
   const [qualities, setQualities] = useState<QualityOption[]>([])
   const [selectedQuality, setSelectedQuality] = useState(-1)
   const [activeQuality, setActiveQuality] = useState('—')
   const [latency, setLatency] = useState<number | null>(null)
+  const [playerKey, setPlayerKey] = useState(0)
+
+  const getLiveEdge = useCallback((): number | null => {
+    const hls = hlsRef.current
+    const video = videoRef.current
+    if (hls?.liveSyncPosition != null && Number.isFinite(hls.liveSyncPosition)) {
+      return hls.liveSyncPosition
+    }
+    if (video && video.seekable.length > 0) {
+      return video.seekable.end(video.seekable.length - 1)
+    }
+    return null
+  }, [])
+
+  const syncToLiveEdge = useCallback(
+    (force = false) => {
+      const video = videoRef.current
+      const liveEdge = getLiveEdge()
+      if (!video || liveEdge == null) {
+        return
+      }
+
+      const target = Math.max(0, liveEdge - LIVE_EDGE_OFFSET_SEC)
+      const drift = liveEdge - video.currentTime
+
+      if (force || drift > MAX_DRIFT_SEC) {
+        video.currentTime = target
+      }
+
+      setLatency(Math.max(0, liveEdge - video.currentTime))
+
+      if (video.paused) {
+        void video.play().catch(() => {})
+      }
+    },
+    [getLiveEdge],
+  )
 
   const applyQualities = useCallback((options: QualityOption[]) => {
     if (options.length === 0) {
@@ -83,19 +145,6 @@ export default function HLSPlayer() {
     }
     qualitiesRef.current = options
     setQualities(options)
-  }, [])
-
-  const updateLatency = useCallback(() => {
-    const hls = hlsRef.current
-    const video = videoRef.current
-    if (!hls || !video) {
-      return
-    }
-
-    const liveEdge = hls.liveSyncPosition
-    if (liveEdge != null && Number.isFinite(liveEdge)) {
-      setLatency(Math.max(0, liveEdge - video.currentTime))
-    }
   }, [])
 
   const syncQualitiesFromHls = useCallback(
@@ -135,14 +184,31 @@ export default function HLSPlayer() {
           applyQualities(options)
         }
       })
-      .catch(() => {
-        // Stream may be offline on first load; hls.js will retry later.
-      })
+      .catch(() => {})
 
     return () => {
       cancelled = true
     }
   }, [applyQualities])
+
+  useEffect(() => {
+    if (status !== 'offline' && status !== 'error') {
+      return
+    }
+
+    const retryTimer = window.setInterval(() => {
+      void fetch(PLAYLIST_URL, { method: 'GET', cache: 'no-store' })
+        .then((response) => {
+          if (response.ok) {
+            setStatus('loading')
+            setPlayerKey((key) => key + 1)
+          }
+        })
+        .catch(() => {})
+    }, OFFLINE_RETRY_MS)
+
+    return () => window.clearInterval(retryTimer)
+  }, [status])
 
   useEffect(() => {
     const video = videoRef.current
@@ -151,29 +217,33 @@ export default function HLSPlayer() {
     }
 
     let hls: Hls | null = null
-    let latencyTimer: number | undefined
+    let syncTimer: number | undefined
 
-    const onPlaying = () => {
-      setStatus('live')
-      setIsPlaying(true)
+    const keepPlaying = () => {
+      if (video.paused && statusRef.current !== 'offline' && statusRef.current !== 'error') {
+        void video.play().catch(() => {})
+      }
     }
-    const onPause = () => setIsPlaying(false)
-    const onWaiting = () => setStatus('loading')
+
+    const onPlaying = () => setStatus('live')
+    const onWaiting = () => {
+      setStatus('loading')
+      hls?.startLoad(-1)
+    }
+    const onStalled = () => {
+      syncToLiveEdge(true)
+      hls?.startLoad(-1)
+      keepPlaying()
+    }
 
     video.addEventListener('playing', onPlaying)
-    video.addEventListener('pause', onPause)
     video.addEventListener('waiting', onWaiting)
+    video.addEventListener('stalled', onStalled)
+    video.addEventListener('pause', keepPlaying)
 
-    // Prefer hls.js so quality levels are available in every modern browser.
     if (Hls.isSupported()) {
       useHlsJsRef.current = true
-      hls = new Hls({
-        lowLatencyMode: true,
-        liveSyncDurationCount: 3,
-        maxLiveSyncPlaybackRate: 1.5,
-        capLevelToPlayerSize: false,
-        startLevel: -1,
-      })
+      hls = new Hls(HLS_CONFIG)
       hlsRef.current = hls
 
       hls.loadSource(PLAYLIST_URL)
@@ -185,30 +255,39 @@ export default function HLSPlayer() {
         if (data.levels.length === 0) {
           void parseMasterPlaylist(PLAYLIST_URL).then(applyQualities)
         }
+        syncToLiveEdge(true)
         void video.play().catch(() => setStatus('offline'))
       })
 
-      hls.on(Hls.Events.LEVELS_UPDATED, () => {
-        syncQualitiesFromHls(hls!)
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        syncToLiveEdge(false)
       })
+
+      hls.on(Hls.Events.LEVELS_UPDATED, () => syncQualitiesFromHls(hls!))
 
       hls.on(Hls.Events.LEVEL_SWITCHED, () => {
         updateActiveQuality(hls!)
+        syncToLiveEdge(true)
       })
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) {
+          if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+            syncToLiveEdge(true)
+            hls?.startLoad(-1)
+          }
           return
         }
 
         switch (data.type) {
           case Hls.ErrorTypes.NETWORK_ERROR:
             setStatus('loading')
-            hls?.startLoad()
+            hls?.startLoad(-1)
             break
           case Hls.ErrorTypes.MEDIA_ERROR:
             setStatus('loading')
             hls?.recoverMediaError()
+            syncToLiveEdge(true)
             break
           default:
             setStatus('offline')
@@ -219,7 +298,14 @@ export default function HLSPlayer() {
         }
       })
 
-      latencyTimer = window.setInterval(updateLatency, 1000)
+      syncTimer = window.setInterval(() => {
+        syncToLiveEdge(false)
+        const edge = getLiveEdge()
+        const video = videoRef.current
+        if (edge != null && video) {
+          setLatency(Math.max(0, edge - video.currentTime))
+        }
+      }, 1000)
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       useHlsJsRef.current = false
       video.src = PLAYLIST_URL
@@ -232,14 +318,15 @@ export default function HLSPlayer() {
     }
 
     return () => {
-      window.clearInterval(latencyTimer)
+      window.clearInterval(syncTimer)
       video.removeEventListener('playing', onPlaying)
-      video.removeEventListener('pause', onPause)
       video.removeEventListener('waiting', onWaiting)
+      video.removeEventListener('stalled', onStalled)
+      video.removeEventListener('pause', keepPlaying)
       hls?.destroy()
       hlsRef.current = null
     }
-  }, [applyQualities, syncQualitiesFromHls, updateActiveQuality, updateLatency])
+  }, [applyQualities, getLiveEdge, playerKey, syncQualitiesFromHls, syncToLiveEdge, updateActiveQuality])
 
   useEffect(() => {
     const video = videoRef.current
@@ -250,21 +337,7 @@ export default function HLSPlayer() {
     video.muted = isMuted
   }, [volume, isMuted])
 
-  const togglePlay = () => {
-    const video = videoRef.current
-    if (!video) {
-      return
-    }
-    if (video.paused) {
-      void video.play()
-    } else {
-      video.pause()
-    }
-  }
-
-  const toggleMute = () => {
-    setIsMuted((muted) => !muted)
-  }
+  const toggleMute = () => setIsMuted((muted) => !muted)
 
   const onVolumeChange = (value: number) => {
     setVolume(value)
@@ -276,7 +349,6 @@ export default function HLSPlayer() {
   const onQualityChange = (value: string) => {
     const index = Number(value)
     const hls = hlsRef.current
-    const video = videoRef.current
     const option = qualitiesRef.current.find((q) => q.index === index)
 
     setSelectedQuality(index)
@@ -285,21 +357,22 @@ export default function HLSPlayer() {
       hls.currentLevel = index
       if (index < 0) {
         setActiveQuality('Auto')
-        return
+      } else {
+        const level = hls.levels[index]
+        if (level) {
+          setActiveQuality(formatLevel(level, index))
+        }
       }
-      const level = hls.levels[index]
-      if (level) {
-        setActiveQuality(formatLevel(level, index))
-      }
+      syncToLiveEdge(true)
       return
     }
 
+    const video = videoRef.current
     if (!video || !option?.uri) {
       return
     }
 
-    const resumeLive = index < 0
-    setActiveQuality(resumeLive ? 'Auto' : option.label)
+    setActiveQuality(index < 0 ? 'Auto' : option.label)
     setStatus('loading')
     video.src = option.uri
     void video.play().catch(() => setStatus('offline'))
@@ -320,7 +393,7 @@ export default function HLSPlayer() {
   }
 
   const statusLabel = {
-    loading: 'Connecting…',
+    loading: 'Buffering…',
     live: 'Live',
     offline: 'Waiting for stream',
     error: 'Playback unavailable',
@@ -330,14 +403,8 @@ export default function HLSPlayer() {
 
   return (
     <div ref={containerRef} className="player" onDoubleClick={toggleFullscreen}>
-      <div className="player-stage" onClick={togglePlay}>
-        <video ref={videoRef} className="player-video" playsInline muted />
-
-        {!isPlaying && status !== 'loading' && (
-          <button type="button" className="player-big-play" onClick={togglePlay} aria-label="Play">
-            ▶
-          </button>
-        )}
+      <div className="player-stage">
+        <video ref={videoRef} className="player-video" playsInline autoPlay muted />
 
         <div className="player-top-bar">
           <span className={`player-badge player-badge--${status}`}>
@@ -345,17 +412,13 @@ export default function HLSPlayer() {
             {statusLabel}
           </span>
           {latency != null && status === 'live' && (
-            <span className="player-stat">{latency.toFixed(1)}s behind live</span>
+            <span className="player-stat">{latency.toFixed(1)}s latency</span>
           )}
         </div>
       </div>
 
       <div className="player-controls" onClick={(e) => e.stopPropagation()}>
         <div className="player-controls-left">
-          <button type="button" className="player-btn" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'}>
-            {isPlaying ? '❚❚' : '▶'}
-          </button>
-
           <button type="button" className="player-btn" onClick={toggleMute} aria-label={isMuted ? 'Unmute' : 'Mute'}>
             {isMuted || volume === 0 ? '🔇' : '🔊'}
           </button>
@@ -388,9 +451,7 @@ export default function HLSPlayer() {
                 ))}
               </select>
             </label>
-          ) : (
-            <span className="player-stat">Quality loads when stream is live</span>
-          )}
+          ) : null}
 
           <span className="player-stat player-stat--active">{activeQuality}</span>
 

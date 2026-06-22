@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - pv-azurefile.yaml
+
+patches:
+  - path: pvc-azure-patch.yaml
+  - path: ingress-azure-patch.yaml
+
+images:
+  - name: maelstrom-ingest
+    newName: maelstromdevacr.azurecr.io/maelstrom-ingest
+    newTag: latest
+  - name: maelstrom-transcode
+    newName: maelstromdevacr.azurecr.io/maelstrom-transcode
+    newTag: latest
+  - name: maelstrom-packager
+    newName: maelstromdevacr.azurecr.io/maelstrom-packager
+    newTag: latest
+  - name: maelstrom-web
+    newName: maelstromdevacr.azurecr.io/maelstrom-web
+    newTag: latest

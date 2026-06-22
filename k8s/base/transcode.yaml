@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transcode
+  namespace: maelstrom
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: transcode
+  template:
+    metadata:
+      labels:
+        app: transcode
+    spec:
+      containers:
+        - name: transcode
+          image: maelstrom-transcode:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: maelstrom-config
+          volumeMounts:
+            - name: hls
+              mountPath: /data/hls
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: hls
+          persistentVolumeClaim:
+            claimName: hls-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: transcode
+  namespace: maelstrom
+spec:
+  selector:
+    app: transcode
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
