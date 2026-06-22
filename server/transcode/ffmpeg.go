@@ -8,6 +8,18 @@ import (
 	"sync"
 )
 
+const (
+	hlsSegmentSeconds = "1"
+	hlsInitSeconds    = "0.5"
+	// Small sliding window — live only, no DVR.
+	hlsPlaylistSize = "4"
+	gopFrames       = "30"
+)
+
+var renditionStreamDirs = []string{
+	"stream_0", "stream_1", "stream_2", "stream_3",
+}
+
 type ffmpegWorker struct {
 	streamKey string
 	sourceURL string
@@ -32,7 +44,7 @@ func (w *ffmpegWorker) start() error {
 		return err
 	}
 
-	for _, sub := range []string{"stream_0", "stream_1", "stream_2", "stream_3"} {
+	for _, sub := range renditionStreamDirs {
 		if err := os.MkdirAll(filepath.Join(w.outDir, sub), 0o755); err != nil {
 			return err
 		}
@@ -76,6 +88,10 @@ func abrArgs(inputURL, outDir string) []string {
 	return []string{
 		"-hide_banner",
 		"-loglevel", "info",
+		"-fflags", "+nobuffer+genpts+discardcorrupt",
+		"-flags", "low_delay",
+		"-probesize", "32",
+		"-analyzeduration", "0",
 		"-rw_timeout", "10000000",
 		"-rtmp_live", "live",
 		"-i", inputURL,
@@ -93,16 +109,25 @@ func abrArgs(inputURL, outDir string) []string {
 		"-map", "[v480]", "-map", "[a3]",
 		"-map", "[v360]", "-map", "[a4]",
 
-		"-c:v:0", "libx264", "-profile:v:0", "high", "-b:v:0", "6000k", "-maxrate:0", "6500k", "-bufsize:0", "12000k",
-		"-c:v:1", "libx264", "-profile:v:1", "main", "-b:v:1", "3000k", "-maxrate:1", "3200k", "-bufsize:1", "6000k",
-		"-c:v:2", "libx264", "-profile:v:2", "main", "-b:v:2", "1500k", "-maxrate:2", "1600k", "-bufsize:2", "3000k",
-		"-c:v:3", "libx264", "-profile:v:3", "baseline", "-b:v:3", "800k", "-maxrate:3", "900k", "-bufsize:3", "1600k",
+		"-c:v:0", "libx264", "-profile:v:0", "high", "-b:v:0", "6000k", "-maxrate:0", "6600k", "-bufsize:0", "6600k",
+		"-c:v:1", "libx264", "-profile:v:1", "main", "-b:v:1", "3000k", "-maxrate:1", "3300k", "-bufsize:1", "3300k",
+		"-c:v:2", "libx264", "-profile:v:2", "main", "-b:v:2", "1500k", "-maxrate:2", "1650k", "-bufsize:2", "1650k",
+		"-c:v:3", "libx264", "-profile:v:3", "baseline", "-b:v:3", "800k", "-maxrate:3", "900k", "-bufsize:3", "900k",
+
+		"-preset:v", "veryfast",
+		"-tune:v", "zerolatency",
+		"-g:v", gopFrames,
+		"-keyint_min:v", gopFrames,
+		"-sc_threshold:v", "0",
+		"-bf:v", "0",
+
 		"-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "128k",
 
 		"-f", "hls",
-		"-hls_time", "2",
-		"-hls_list_size", "10",
-		"-hls_flags", "delete_segments+append_list+program_date_time",
+		"-hls_time", hlsSegmentSeconds,
+		"-hls_init_time", hlsInitSeconds,
+		"-hls_list_size", hlsPlaylistSize,
+		"-hls_flags", "independent_segments+delete_segments+append_list+program_date_time+omit_endlist+split_by_time+temp_file",
 		"-master_pl_name", "master.m3u8",
 		"-var_stream_map", "v:0,a:0 v:1,a:1 v:2,a:2 v:3,a:3",
 		"-hls_segment_filename", filepath.Join(outDir, "stream_%v", "seg_%03d.ts"),

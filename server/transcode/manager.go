@@ -27,8 +27,8 @@ func (m *manager) start(streamKey, sourceURL string) error {
 	}
 	m.mu.Unlock()
 
-	// Give ingest a moment to register the publisher before FFmpeg plays the stream.
-	time.Sleep(500 * time.Millisecond)
+	// Brief pause so ingest pubsub is ready before FFmpeg plays the stream.
+	time.Sleep(200 * time.Millisecond)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

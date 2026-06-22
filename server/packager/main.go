@@ -30,8 +30,13 @@ func setHLSContentType(w http.ResponseWriter, path string) {
 	switch {
 	case strings.HasSuffix(path, ".m3u8"):
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	case strings.HasSuffix(path, ".ts"):
 		w.Header().Set("Content-Type", "video/mp2t")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	case strings.HasSuffix(path, ".m4s"):
+		w.Header().Set("Content-Type", "video/iso.segment")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 }
 
